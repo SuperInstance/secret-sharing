@@ -1,29 +1,45 @@
 # si-secret-sharing
 
-Shamir's secret sharing, verifiable secret sharing (Feldman VSS), reconstruction
-from subsets, and threshold variants over finite fields in Rust.
+Shamir's secret sharing over a finite field, in Rust.
+
+**Written for learning. Not audited. Do not protect real secrets with it.**
 
 ## Features
 
-- **Finite field arithmetic** — modular arithmetic over large primes
-- **Shamir's secret sharing** — (t, n) threshold scheme
-- **Feldman VSS** — verifiable secret sharing with public commitments
+- **Finite field arithmetic** — modulo the prime `2^127 - 1`
+- **Shamir's secret sharing** — (t, n) threshold scheme for byte strings
 - **Lagrange reconstruction** — recover secrets from any qualifying subset
 - **Threshold utilities** — majority, any-two, and custom configurations
+
+Verifiable secret sharing (Feldman VSS) is **not supported**: `FeldmanVSS`
+returns an error.
+
+Shares are not authenticated. With exactly `t` shares, a changed share gives a
+wrong secret without an error.
+
+## Install
+
+```sh
+cargo add si-secret-sharing
+```
 
 ## Usage
 
 ```rust
-use si_secret_sharing::{ShamirScheme, Reconstructor, FiniteField};
+use si_secret_sharing::{Reconstructor, ShamirScheme};
 
-let secret = FiniteField::from_u64(42);
-let shares = ShamirScheme::split(&secret, 5, 3); // 5 shares, threshold 3
-
-let subset: Vec<&Share> = shares.iter().take(3).collect();
-let recovered = Reconstructor::lagrange_interpolate(&subset);
-assert_eq!(recovered, secret);
+fn main() -> Result<(), si_secret_sharing::Error> {
+    let shares = ShamirScheme::split(b"attack at dawn", 5, 3)?; // 5 shares, threshold 3
+    let recovered = Reconstructor::reconstruct(&shares[1..4])?;
+    assert_eq!(recovered, b"attack at dawn");
+    Ok(())
+}
 ```
+
+## Version history
+
+See [CHANGELOG.md](CHANGELOG.md). Releases: see crates.io.
 
 ## License
 
-MIT OR Apache-2.0
+MIT
