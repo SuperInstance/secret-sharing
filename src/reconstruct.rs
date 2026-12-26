@@ -58,8 +58,8 @@ impl Reconstructor {
         let mut consistent = true;
         for s in extra {
             let w = weights(&xs, s.x)?;
-            for block in 0..blocks {
-                consistent &= apply(&w, base, block) == s.y[block];
+            for (block, &y) in s.y.iter().enumerate() {
+                consistent &= apply(&w, base, block) == y;
             }
         }
         let w = weights(&xs, 0)?;

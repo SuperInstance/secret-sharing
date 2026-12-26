@@ -2,7 +2,7 @@
 name = "si-secret-sharing"
 version = "0.2.0"
 edition = "2021"
-description = "Shamir's secret sharing over a prime field, for learning (not audited)"
+description = "Teaching toy, must not protect anything: Shamir secret sharing over a prime field (not audited)"
 license = "MIT"
 authors = ["SuperInstance"]
 repository = "https://github.com/SuperInstance/secret-sharing"

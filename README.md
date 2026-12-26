@@ -1,8 +1,8 @@
-# si-secret-sharing
+# si-secret-sharing: a teaching toy that must not protect anything
 
 Shamir's secret sharing over a finite field, in Rust.
 
-**Written for learning. Not audited. Do not protect real secrets with it.**
+**Written for learning. Not audited. It must not protect anything.**
 
 ## Features
 
