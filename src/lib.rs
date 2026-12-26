@@ -1,24 +1,25 @@
 //! # si-secret-sharing
 //!
-//! Shamir's secret sharing over finite fields, verifiable secret sharing
-//! (Feldman VSS), reconstruction from subsets, and threshold variants.
+//! Shamir's secret sharing over the prime field of order `2^127 - 1`.
 //!
-//! ## Modules
-//!
-//! - [`field`] — Finite field arithmetic (modular arithmetic over primes)
-//! - [`shamir`] — Shamir's secret sharing scheme
-//! - [`feldman`] — Feldman verifiable secret sharing
-//! - [`reconstruct`] — Lagrange interpolation for secret reconstruction
-//! - [`threshold`] — Threshold secret sharing utilities
+//! Written for learning. It has not been audited. Do not protect real secrets
+//! with it.
 
-pub mod field;
-pub mod shamir;
+pub mod error;
 pub mod feldman;
+pub mod field;
 pub mod reconstruct;
+pub mod shamir;
 pub mod threshold;
 
-pub use field::FiniteField;
-pub use shamir::ShamirScheme;
+pub use error::Error;
 pub use feldman::FeldmanVSS;
+pub use field::FiniteField;
 pub use reconstruct::Reconstructor;
+pub use shamir::{ShamirScheme, Share};
 pub use threshold::ThresholdScheme;
+
+/// Runs the README examples as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

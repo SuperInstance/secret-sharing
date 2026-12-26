@@ -1,109 +1,90 @@
-//! Lagrange interpolation for secret reconstruction.
-//!
-//! Given a sufficient number of shares, reconstruct the original secret
-//! using Lagrange basis polynomials evaluated at x=0.
+//! Rebuilding a secret by Lagrange interpolation.
 
+use crate::error::Error;
 use crate::field::FiniteField;
-use crate::shamir::Share;
-use num_bigint::BigInt;
+use crate::shamir::{Share, BLOCK_LEN, MAX_SECRET_LEN};
 
-/// Secret reconstructor using Lagrange interpolation.
+/// Secret reconstructor.
 pub struct Reconstructor;
 
-impl Reconstructor {
-    /// Reconstruct the secret from shares using Lagrange interpolation at x=0.
-    ///
-    /// The number of shares must be at least the threshold used during splitting.
-    pub fn lagrange_interpolate(shares: &[&Share]) -> FiniteField {
-        assert!(!shares.is_empty(), "need at least one share");
-
-        let modulus = shares[0].y.modulus().clone();
-        let mut result = FiniteField::zero(&modulus);
-
-        for (i, si) in shares.iter().enumerate() {
-            let mut numerator = FiniteField::one(&modulus);
-            let mut denominator = FiniteField::one(&modulus);
-
-            for (j, sj) in shares.iter().enumerate() {
-                if i == j {
-                    continue;
-                }
-                // numerator *= (0 - x_j) = -x_j
-                let neg_xj = FiniteField::new(BigInt::from(0) - &sj.x, modulus.clone());
-                numerator = numerator.mul(&neg_xj);
-
-                // denominator *= (x_i - x_j)
-                let diff = FiniteField::new(&si.x - &sj.x, modulus.clone());
-                denominator = denominator.mul(&diff);
+/// Weights `w` with `f(at) = sum(w[i] * f(x[i]))` for degree below `x.len()`.
+fn weights(xs: &[u8], at: u8) -> Result<Vec<FiniteField>, Error> {
+    let f = |v: u8| FiniteField::from_u64(v as u64);
+    xs.iter()
+        .map(|&xi| {
+            let (mut num, mut den) = (FiniteField::ONE, FiniteField::ONE);
+            for &xj in xs.iter().filter(|&&xj| xj != xi) {
+                num = num.mul(f(at).sub(f(xj)));
+                den = den.mul(f(xi).sub(f(xj)));
             }
-
-            let lagrange_coeff = numerator.div(&denominator).expect("denominator should not be zero");
-            let term = si.y.mul(&lagrange_coeff);
-            result = result.add(&term);
-        }
-
-        result
-    }
-
-    /// Reconstruct from owned shares.
-    pub fn reconstruct(shares: &[Share]) -> FiniteField {
-        let refs: Vec<&Share> = shares.iter().collect();
-        Self::lagrange_interpolate(&refs)
-    }
-
-    /// Verify that a given set of shares reconstructs to an expected secret.
-    pub fn verify(shares: &[&Share], expected: &FiniteField) -> bool {
-        let reconstructed = Self::lagrange_interpolate(shares);
-        reconstructed == *expected
-    }
+            Ok(num.mul(den.inv().ok_or(Error::DuplicateShare)?))
+        })
+        .collect()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::shamir::ShamirScheme;
+fn apply(w: &[FiniteField], shares: &[Share], block: usize) -> FiniteField {
+    w.iter()
+        .zip(shares)
+        .fold(FiniteField::ZERO, |acc, (&w, s)| acc.add(w.mul(s.y[block])))
+}
 
-    #[test]
-    fn reconstruct_from_minimum_shares() {
-        let secret = FiniteField::from_u64(42);
-        let shares = ShamirScheme::split(&secret, 5, 3);
-        let subset: Vec<&Share> = shares.iter().take(3).collect();
-        let recovered = Reconstructor::lagrange_interpolate(&subset);
-        assert_eq!(recovered, secret);
+impl Reconstructor {
+    /// Rebuild the secret from at least `threshold` shares of one split.
+    ///
+    /// Shares beyond the threshold must lie on the same polynomials, or the
+    /// call fails. With exactly `threshold` shares a changed value cannot be
+    /// noticed.
+    pub fn reconstruct(shares: &[Share]) -> Result<Vec<u8>, Error> {
+        let first = shares.first().ok_or(Error::NotEnoughShares)?;
+        let (t, len) = (first.threshold as usize, first.secret_len);
+        if t == 0 || len == 0 || len > MAX_SECRET_LEN {
+            return Err(Error::InconsistentShares);
+        }
+        let blocks = len.div_ceil(BLOCK_LEN);
+        let mut seen = [false; 256];
+        for s in shares {
+            if s.x == 0 || s.threshold as usize != t || s.secret_len != len || s.y.len() != blocks {
+                return Err(Error::InconsistentShares);
+            }
+            if std::mem::replace(&mut seen[s.x as usize], true) {
+                return Err(Error::DuplicateShare);
+            }
+        }
+        if shares.len() < t {
+            return Err(Error::NotEnoughShares);
+        }
+        let (base, extra) = shares.split_at(t);
+        let xs: Vec<u8> = base.iter().map(|s| s.x).collect();
+        let mut consistent = true;
+        for s in extra {
+            let w = weights(&xs, s.x)?;
+            for (block, &y) in s.y.iter().enumerate() {
+                consistent &= apply(&w, base, block) == y;
+            }
+        }
+        let w = weights(&xs, 0)?;
+        let mut secret = Vec::with_capacity(blocks * BLOCK_LEN);
+        for block in 0..blocks {
+            let bytes = apply(&w, base, block).value().to_le_bytes();
+            let used = (len - block * BLOCK_LEN).min(BLOCK_LEN);
+            consistent &= bytes[used..].iter().all(|&b| b == 0);
+            secret.extend_from_slice(&bytes[..used]);
+        }
+        if !consistent {
+            return Err(Error::InconsistentShares);
+        }
+        Ok(secret)
     }
 
-    #[test]
-    fn reconstruct_from_all_shares() {
-        let secret = FiniteField::from_u64(9999);
-        let shares = ShamirScheme::split(&secret, 4, 2);
-        let refs: Vec<&Share> = shares.iter().collect();
-        let recovered = Reconstructor::lagrange_interpolate(&refs);
-        assert_eq!(recovered, secret);
-    }
-
-    #[test]
-    fn verify_correct() {
-        let secret = FiniteField::from_u64(42);
-        let shares = ShamirScheme::split(&secret, 5, 3);
-        let subset: Vec<&Share> = shares.iter().take(3).collect();
-        assert!(Reconstructor::verify(&subset, &secret));
-    }
-
-    #[test]
-    fn verify_wrong_secret() {
-        let secret = FiniteField::from_u64(42);
-        let shares = ShamirScheme::split(&secret, 5, 3);
-        let subset: Vec<&Share> = shares.iter().take(3).collect();
-        let wrong = FiniteField::from_u64(99);
-        assert!(!Reconstructor::verify(&subset, &wrong));
-    }
-
-    #[test]
-    fn reconstruct_two_shares_threshold_two() {
-        let secret = FiniteField::from_u64(1234);
-        let shares = ShamirScheme::split(&secret, 4, 2);
-        let subset: Vec<&Share> = vec![&shares[0], &shares[3]];
-        let recovered = Reconstructor::lagrange_interpolate(&subset);
-        assert_eq!(recovered, secret);
+    /// Whether the shares rebuild to `expected`. The bytes are compared
+    /// without stopping at the first difference; lengths are not hidden.
+    pub fn verify(shares: &[Share], expected: &[u8]) -> bool {
+        match Self::reconstruct(shares) {
+            Ok(secret) if secret.len() == expected.len() => {
+                let diff = secret.iter().zip(expected).fold(0, |d, (a, b)| d | (a ^ b));
+                std::hint::black_box(diff) == 0
+            }
+            _ => false,
+        }
     }
 }

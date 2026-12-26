@@ -1,144 +1,102 @@
-//! Finite field arithmetic using modular arithmetic over a prime modulus.
+//! Arithmetic modulo the Mersenne prime `2^127 - 1`.
 //!
-//! Provides a [`FiniteField`] type supporting addition, subtraction,
-//! multiplication, inversion, and division modulo a prime.
+//! The operations use no branch that depends on the values. The compiler is
+//! free to change that, so this is not a guarantee of constant time.
 
-use num_bigint::BigInt;
-use num_traits::{One, Zero, ToPrimitive};
 use std::fmt;
 
-/// A large prime commonly used for secret sharing (Mersenne-like safe prime).
-pub const DEFAULT_PRIME: &str = "170141183460469231731687303715884105727";
+/// The prime modulus, `2^127 - 1`.
+pub const PRIME: u128 = (1 << 127) - 1;
 
-/// Finite field element with modular arithmetic.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct FiniteField {
-    /// The value (always in [0, modulus)).
-    pub value: BigInt,
-    /// The prime modulus.
-    pub modulus: BigInt,
+/// An element of the field, always below [`PRIME`].
+#[derive(Clone, Copy)]
+pub struct FiniteField(u128);
+
+/// Reduce any `u128` to `[0, PRIME)`.
+fn reduce(x: u128) -> u128 {
+    let y = (x & PRIME) + (x >> 127); // at most PRIME + 1
+    let (z, borrow) = y.overflowing_sub(PRIME);
+    let keep = 0u128.wrapping_sub(borrow as u128);
+    (y & keep) | (z & !keep)
 }
 
+// Named methods, not operator traits: the older releases used these names.
+#[allow(clippy::should_implement_trait)]
 impl FiniteField {
-    /// Create a new field element, reducing modulo the given prime.
-    pub fn new(value: BigInt, modulus: BigInt) -> Self {
-        let v = if value < BigInt::zero() {
-            ((value % &modulus) + &modulus) % &modulus
-        } else {
-            value % &modulus
-        };
-        Self { value: v, modulus }
+    /// Zero.
+    pub const ZERO: Self = Self(0);
+    /// One.
+    pub const ONE: Self = Self(1);
+
+    /// An element from an integer below [`PRIME`]; `None` otherwise.
+    pub fn new(value: u128) -> Option<Self> {
+        (value < PRIME).then_some(Self(value))
     }
 
-    /// Create using the default prime.
+    /// An element from a small integer.
     pub fn from_u64(value: u64) -> Self {
-        let modulus = DEFAULT_PRIME.parse::<BigInt>().unwrap();
-        Self::new(BigInt::from(value), modulus)
+        Self(value as u128)
     }
 
-    /// Create with a custom prime modulus.
-    pub fn from_u64_with_modulus(value: u64, modulus: BigInt) -> Self {
-        Self::new(BigInt::from(value), modulus)
+    /// The value, in `[0, PRIME)`.
+    pub fn value(self) -> u128 {
+        self.0
     }
 
-    /// Field element zero.
-    pub fn zero(modulus: &BigInt) -> Self {
-        Self { value: BigInt::zero(), modulus: modulus.clone() }
+    /// Sum.
+    pub fn add(self, other: Self) -> Self {
+        Self(reduce(self.0 + other.0))
     }
 
-    /// Field element one.
-    pub fn one(modulus: &BigInt) -> Self {
-        Self { value: BigInt::one(), modulus: modulus.clone() }
+    /// Difference.
+    pub fn sub(self, other: Self) -> Self {
+        Self(reduce(self.0 + (PRIME - other.0)))
     }
 
-    /// Get the modulus.
-    pub fn modulus(&self) -> &BigInt {
-        &self.modulus
+    /// Product.
+    pub fn mul(self, other: Self) -> Self {
+        const LOW: u128 = u64::MAX as u128;
+        let (a1, a0) = (self.0 >> 64, self.0 & LOW);
+        let (b1, b0) = (other.0 >> 64, other.0 & LOW);
+        // 2^127 = 1, so 2^128 = 2.
+        let high = reduce((a1 * b1) << 1);
+        let mid = a1 * b0 + a0 * b1; // each term is below 2^127
+        let mid = reduce((mid >> 63) + ((mid & ((1 << 63) - 1)) << 64));
+        let low = reduce(a0 * b0);
+        Self(reduce(reduce(high + mid) + low))
     }
 
-    /// Add two field elements.
-    pub fn add(&self, other: &Self) -> Self {
-        assert_eq!(self.modulus, other.modulus, "modulus mismatch");
-        Self::new(&self.value + &other.value, self.modulus.clone())
-    }
-
-    /// Subtract two field elements.
-    pub fn sub(&self, other: &Self) -> Self {
-        assert_eq!(self.modulus, other.modulus, "modulus mismatch");
-        Self::new(&self.value - &other.value, self.modulus.clone())
-    }
-
-    /// Multiply two field elements.
-    pub fn mul(&self, other: &Self) -> Self {
-        assert_eq!(self.modulus, other.modulus, "modulus mismatch");
-        Self::new(&self.value * &other.value, self.modulus.clone())
-    }
-
-    /// Compute the multiplicative inverse using extended GCD.
-    pub fn inv(&self) -> Option<Self> {
-        if self.value.is_zero() {
+    /// Multiplicative inverse; `None` for zero.
+    pub fn inv(self) -> Option<Self> {
+        if self.0 == 0 {
             return None;
         }
-        // Extended Euclidean algorithm
-        let (mut old_r, mut r) = (self.modulus.clone(), self.value.clone());
-        let (mut old_s, mut s) = (BigInt::zero(), BigInt::one());
-
-        while !r.is_zero() {
-            let q = &old_r / &r;
-            let new_r = &old_r - &q * &r;
-            old_r = r;
-            r = new_r;
-            let new_s = &old_s - &q * &s;
-            old_s = s;
-            s = new_s;
-        }
-
-        if old_r != BigInt::one() {
-            return None;
-        }
-        Some(Self::new(old_s, self.modulus.clone()))
-    }
-
-    /// Divide two field elements (multiply by inverse).
-    pub fn div(&self, other: &Self) -> Option<Self> {
-        other.inv().map(|inv| self.mul(&inv))
-    }
-
-    /// Exponentiate in the field.
-    pub fn pow(&self, exp: &BigInt) -> Self {
-        if exp.is_zero() {
-            return Self::one(&self.modulus);
-        }
-        if exp < &BigInt::zero() {
-            return self.inv().unwrap().pow(&(-exp));
-        }
-        let mut result = Self::one(&self.modulus);
-        let mut base = self.clone();
-        let mut e = exp.clone();
-        while e > BigInt::zero() {
-            if &e % BigInt::from(2) == BigInt::one() {
-                result = result.mul(&base);
+        // Fermat: a^(p-2).
+        let (mut result, mut base, mut e) = (Self::ONE, self, PRIME - 2);
+        while e > 0 {
+            if e & 1 == 1 {
+                result = result.mul(base);
             }
-            base = base.mul(&base);
-            e /= 2;
+            base = base.mul(base);
+            e >>= 1;
         }
-        result
-    }
-
-    /// Convert to u64 if possible.
-    pub fn to_u64(&self) -> Option<u64> {
-        self.value.to_u64()
-    }
-
-    /// Get a reference to the inner BigInt value.
-    pub fn as_bigint(&self) -> &BigInt {
-        &self.value
+        Some(result)
     }
 }
 
-impl fmt::Display for FiniteField {
+/// Compares in time that does not depend on the values.
+impl PartialEq for FiniteField {
+    fn eq(&self, other: &Self) -> bool {
+        std::hint::black_box(self.0 ^ other.0) == 0
+    }
+}
+
+impl Eq for FiniteField {}
+
+/// Does not print the value.
+impl fmt::Debug for FiniteField {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.value)
+        f.write_str("FiniteField(..)")
     }
 }
 
@@ -146,62 +104,47 @@ impl fmt::Display for FiniteField {
 mod tests {
     use super::*;
 
-    #[test]
-    fn add_basic() {
-        let a = FiniteField::from_u64(5);
-        let b = FiniteField::from_u64(7);
-        let c = a.add(&b);
-        assert_eq!(c.to_u64(), Some(12));
+    /// Double-and-add: slow and obvious.
+    fn slow_mul(a: u128, mut b: u128) -> u128 {
+        let add = |x: u128, y: u128| (x + y) % PRIME;
+        let (mut result, mut base) = (0, a);
+        while b > 0 {
+            if b & 1 == 1 {
+                result = add(result, base);
+            }
+            base = add(base, base);
+            b >>= 1;
+        }
+        result
     }
 
     #[test]
-    fn sub_basic() {
-        let a = FiniteField::from_u64(10);
-        let b = FiniteField::from_u64(3);
-        let c = a.sub(&b);
-        assert_eq!(c.to_u64(), Some(7));
-    }
-
-    #[test]
-    fn mul_basic() {
-        let a = FiniteField::from_u64(6);
-        let b = FiniteField::from_u64(7);
-        let c = a.mul(&b);
-        assert_eq!(c.to_u64(), Some(42));
-    }
-
-    #[test]
-    fn inv_and_div() {
-        let a = FiniteField::from_u64(3);
-        let inv = a.inv().unwrap();
-        let product = a.mul(&inv);
-        assert_eq!(product.to_u64(), Some(1));
-    }
-
-    #[test]
-    fn inv_zero_is_none() {
-        let zero = FiniteField::from_u64(0);
-        assert!(zero.inv().is_none());
-    }
-
-    #[test]
-    fn pow_basic() {
-        let a = FiniteField::from_u64(2);
-        let result = a.pow(&BigInt::from(10));
-        assert_eq!(result.to_u64(), Some(1024));
-    }
-
-    #[test]
-    fn modular_reduction() {
-        let modulus = BigInt::from(7u64);
-        let a = FiniteField::new(BigInt::from(15), modulus);
-        assert_eq!(a.to_u64(), Some(1)); // 15 % 7 = 1
-    }
-
-    #[test]
-    fn negative_values() {
-        let modulus = BigInt::from(7u64);
-        let a = FiniteField::new(BigInt::from(-3), modulus);
-        assert_eq!(a.to_u64(), Some(4)); // -3 mod 7 = 4
+    fn agrees_with_slow_arithmetic() {
+        let mut s = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        let edges = [0, 1, 2, PRIME - 1, PRIME - 2, 1 << 64, (1 << 64) - 1];
+        let mut values = edges.to_vec();
+        for _ in 0..200 {
+            values.push((((next() as u128) << 64) | next() as u128) % PRIME);
+        }
+        for &a in &values {
+            for &b in &values {
+                let (x, y) = (FiniteField(a), FiniteField(b));
+                assert_eq!(x.mul(y).0, slow_mul(a, b), "{a} * {b}");
+                assert_eq!(x.add(y).0, (a + b) % PRIME);
+                assert_eq!(x.sub(y).add(y).0, a);
+            }
+            match FiniteField(a).inv() {
+                Some(i) => assert_eq!(slow_mul(a, i.0), 1),
+                None => assert_eq!(a, 0),
+            }
+        }
+        assert!(FiniteField::new(PRIME).is_none());
+        assert_eq!(reduce(u128::MAX), u128::MAX % PRIME);
     }
 }

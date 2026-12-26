@@ -1,20 +1,17 @@
 [package]
 name = "si-secret-sharing"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "Shamir's secret sharing, verifiable secret sharing (Feldman VSS), reconstruction from subsets, and threshold variants over finite fields"
-license = "MIT OR Apache-2.0"
+description = "Teaching toy, must not protect anything: Shamir secret sharing over a prime field (not audited)"
+license = "MIT"
 authors = ["SuperInstance"]
 repository = "https://github.com/SuperInstance/secret-sharing"
-keywords = ["secret-sharing", "shamir", "feldman", "threshold", "cryptography"]
+keywords = ["secret-sharing", "shamir", "threshold", "cryptography"]
 categories = ["cryptography", "algorithms"]
 readme = "README.md"
+exclude = ["AGENT.md", "CLAUDE.md", "memory/", ".github/"]
 
 [dependencies]
-num-bigint = { version = "0.4", features = ["rand"] }
-num-integer = "0.1"
-num-traits = "0.2"
 rand = "0.8"
-sha2 = "0.10"
 
 [dev-dependencies]
